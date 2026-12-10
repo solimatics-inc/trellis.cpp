@@ -1,0 +1,253 @@
+name: SOLIMATICS Trellis.cpp Binary Releases
+
+on:
+  push:
+    tags:
+      - "solimatics-trellis-*"
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to create/update (e.g. solimatics-trellis-r7c600c6)"
+        required: true
+        default: "solimatics-trellis-r7c600c6"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    name: Prepare GitHub Release
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Resolve release tag
+        id: resolve
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.release_tag }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure release exists
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "SOLIMATICS trellis.cpp ($TAG)" \
+              --notes "Pinned SOLIMATICS cross-platform binary release built from solimatics-inc/trellis.cpp (upstream pwilkin/trellis.cpp MIT)."
+          fi
+
+  build:
+    needs: prepare-release
+    name: ${{ matrix.os }} · ${{ matrix.release_backend || matrix.backend }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows
+          - { os: windows, arch: x64,   backend: cuda,   release_backend: cuda,   cuda_version: "13.1.0", cuda_archs: "75;80;86;89;90;120", runner: windows-2022 }
+          - { os: windows, arch: x64,   backend: cuda,   release_backend: cuda12, cuda_version: "12.9.1", cuda_archs: "75;80;86;89;90",     runner: windows-2022 }
+          - { os: windows, arch: x64,   backend: vulkan, runner: windows-2022 }
+          # Linux
+          - { os: linux,   arch: x64,   backend: cuda,   release_backend: cuda,   cuda_version: "13.1.0", cuda_archs: "75;80;86;89;90;120", runner: ubuntu-22.04 }
+          - { os: linux,   arch: x64,   backend: cuda,   release_backend: cuda12, cuda_version: "12.9.1", cuda_archs: "75;80;86;89;90",     runner: ubuntu-22.04 }
+          - { os: linux,   arch: x64,   backend: vulkan, runner: ubuntu-22.04 }
+          - { os: linux,   arch: x64,   backend: rocm,   runner: ubuntu-22.04, experimental: true }
+          # macOS Apple Silicon (Metal)
+          - { os: macos,   arch: arm64, backend: metal,  runner: macos-14 }
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: MSVC dev shell (Windows)
+        if: matrix.os == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.release_backend || matrix.backend }}
+
+      - name: Harden Ubuntu package downloads
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            printf '%s\n' 'https://archive.ubuntu.com/ubuntu' |
+              sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+          for sources in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+            if [ -f "$sources" ]; then
+              sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$sources"
+            fi
+          done
+          sudo tee /etc/apt/apt.conf.d/99-trellis-network >/dev/null <<'EOF'
+          Acquire::Retries "3";
+          Acquire::http::Timeout "30";
+          Acquire::https::Timeout "30";
+          EOF
+
+      - name: Vulkan SDK (Linux)
+        if: matrix.backend == 'vulkan' && matrix.os == 'linux'
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+
+      - name: Vulkan SDK (Windows)
+        if: matrix.backend == 'vulkan' && matrix.os == 'windows'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.309.0
+          install_runtime: true
+          cache: true
+
+      - name: SPIRV-Headers (Windows Vulkan)
+        if: matrix.backend == 'vulkan' && matrix.os == 'windows'
+        shell: bash
+        run: |
+          set -e
+          git clone --depth 1 --branch vulkan-sdk-1.4.309.0 https://github.com/KhronosGroup/SPIRV-Headers \
+            || git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers
+          cmake -S SPIRV-Headers -B SPIRV-Headers/build -DCMAKE_INSTALL_PREFIX="$PWD/spirv-headers-install"
+          cmake --build SPIRV-Headers/build --target install --config Release
+          echo "SPIRV_HEADERS_ROOT=$(cygpath -m "$PWD/spirv-headers-install")" >> "$GITHUB_ENV"
+
+      - name: CUDA toolkit
+        if: matrix.backend == 'cuda'
+        uses: Jimver/cuda-toolkit@v0.2.30
+        timeout-minutes: 60
+        with:
+          cuda: ${{ matrix.cuda_version }}
+          method: network
+
+      - name: ROCm TheRock (Linux)
+        if: matrix.backend == 'rocm' && matrix.os == 'linux'
+        shell: bash
+        run: |
+          set -e
+          base="https://rocm.nightlies.amd.com/tarball-multi-arch"
+          prefix="therock-dist-linux-gfx1151-"
+          files=$(curl -s "$base/" | tr '\n' ' ' | grep -oP 'const files = \K\[.*?\](?=\s*;)')
+          latest=$(echo "$files" | jq -r --arg p "$prefix" \
+            '[.[]|select(.name|startswith($p))|select(.name|test("[0-9]{8}\\.tar\\.gz$"))]|sort_by(.name|capture("(?<d>[0-9]{8})\\.tar\\.gz$").d)|last|.name // empty')
+          test -n "$latest"
+          sudo mkdir -p /opt/rocm
+          curl -sL "$base/$latest" | sudo tar --use-compress-program=gzip -xf - -C /opt/rocm --strip-components=1
+          {
+            echo "ROCM_PATH=/opt/rocm"
+            echo "HIP_PATH=/opt/rocm"
+            echo "HIP_PLATFORM=amd"
+            echo "LD_LIBRARY_PATH=/opt/rocm/lib:/opt/rocm/lib64:/opt/rocm/llvm/lib"
+            echo "ROCM_CC=/opt/rocm/llvm/bin/clang"
+            echo "ROCM_CXX=/opt/rocm/llvm/bin/clang++"
+          } >> "$GITHUB_ENV"
+          echo "/opt/rocm/bin:/opt/rocm/llvm/bin" >> "$GITHUB_PATH"
+
+      - name: Configure & build
+        shell: bash
+        run: |
+          set -e
+          case "${{ matrix.backend }}" in
+            vulkan) FLAGS="-DGGML_VULKAN=ON" ;;
+            cuda)   FLAGS="-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=${{ matrix.cuda_archs }}" ;;
+            rocm)   FLAGS="-DGGML_HIP=ON -DGGML_HIP_GRAPHS=OFF -DGPU_TARGETS=gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1200;gfx1201 -DCMAKE_C_COMPILER=$ROCM_CC -DCMAKE_CXX_COMPILER=$ROCM_CXX -DCMAKE_PREFIX_PATH=$HIP_PATH -DCMAKE_HIP_COMPILER=$ROCM_CXX" ;;
+            metal)  FLAGS="-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_BUILD_RPATH=@loader_path -DCMAKE_INSTALL_RPATH=@loader_path" ;;
+          esac
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            FLAGS="$FLAGS -DGGML_OPENMP=OFF"
+          fi
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $FLAGS ${SPIRV_HEADERS_ROOT:+-DCMAKE_PREFIX_PATH=$SPIRV_HEADERS_ROOT}
+          cmake --build build --target trellis-cli -j
+
+      - name: Package archive
+        shell: bash
+        run: |
+          set -e
+          mkdir -p dist
+          cp LICENSE dist/LICENSE.trellis-cpp.txt
+          cp thirdparty/ggml/LICENSE dist/LICENSE.ggml.txt 2>/dev/null || true
+
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            cp build/trellis-cli.exe dist/
+            cp build/*.dll dist/ 2>/dev/null || true
+            if [ "${{ matrix.backend }}" = "cuda" ]; then
+              cuda_root="$(cygpath -u "$CUDA_PATH")"
+              for dll in cudart64 cublas64 cublasLt64; do
+                src="$(find "$cuda_root" -type f -name "${dll}_*.dll" -print -quit)"
+                if [ -z "$src" ]; then echo "ERROR: ${dll}_*.dll not found under CUDA toolkit"; exit 1; fi
+                cp "$src" dist/
+              done
+            fi
+            ASSET="trellis-${{ matrix.release_backend || matrix.backend }}-windows-${{ matrix.arch }}.zip"
+            (cd dist && 7z a -y "../$ASSET" ./* >/dev/null)
+          elif [ "${{ matrix.os }}" = "macos" ]; then
+            cp build/trellis-cli dist/
+            cp -P build/libggml*.dylib* dist/ 2>/dev/null || true
+            cp build/*.metallib dist/ 2>/dev/null || true
+            chmod +x dist/trellis-cli
+            install_name_tool -add_rpath "@executable_path" dist/trellis-cli 2>/dev/null || true
+            ASSET="trellis-${{ matrix.release_backend || matrix.backend }}-macos-${{ matrix.arch }}.tar.gz"
+            tar -C dist -czf "$ASSET" .
+          else
+            cp build/trellis-cli dist/
+            cp -P build/libggml*.so* dist/ 2>/dev/null || true
+            if [ "${{ matrix.backend }}" = "cuda" ]; then
+              cuda_lib="${CUDA_PATH:-/usr/local/cuda}/lib64"
+              for l in libcudart libcublas libcublasLt; do
+                cp -P "$cuda_lib"/$l.so* dist/ 2>/dev/null || true
+              done
+            fi
+            sudo apt-get install -y -qq patchelf
+            for f in $(find dist -type f); do patchelf --set-rpath '$ORIGIN' "$f" 2>/dev/null || true; done
+            ASSET="trellis-${{ matrix.release_backend || matrix.backend }}-linux-${{ matrix.arch }}.tar.gz"
+            tar -C dist -czf "$ASSET" .
+          fi
+          echo "ASSET=$ASSET" >> "$GITHUB_ENV"
+
+      - name: Upload asset to release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        shell: bash
+        run: |
+          gh release upload "$TAG" "$ASSET" --clobber --repo "${{ github.repository }}"
+
+  publish-checksums:
+    needs: [prepare-release, build]
+    if: ${{ !cancelled() }}
+    name: Generate & Upload SHA256SUMS.txt
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download release assets and publish SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release_assets
+          gh release download "$TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern 'trellis-*' \
+            --dir release_assets
+          (cd release_assets && sha256sum trellis-* | sort -k2 > ../SHA256SUMS.txt)
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
