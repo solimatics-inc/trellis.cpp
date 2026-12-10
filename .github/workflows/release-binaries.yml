@@ -99,6 +99,7 @@ jobs:
         uses: seanmiddleditch/gha-setup-ninja@v5
 
       - name: ccache
+        if: matrix.os != 'windows'
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.release_backend || matrix.backend }}
