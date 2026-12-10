@@ -11,6 +11,16 @@ on:
         description: "Release tag to create/update (e.g. solimatics-trellis-r7c600c6)"
         required: true
         default: "solimatics-trellis-r7c600c6"
+      only_os:
+        description: "Build subset of OS targets (all, windows, linux, macos)"
+        required: false
+        type: choice
+        default: "all"
+        options:
+          - all
+          - windows
+          - linux
+          - macos
 
 permissions:
   contents: write
@@ -21,17 +31,38 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
-      - name: Resolve release tag
+      - name: Resolve release tag & build matrix
         id: resolve
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "push" ]; then
             TAG="${GITHUB_REF_NAME}"
+            ONLY_OS="all"
           else
             TAG="${{ inputs.release_tag }}"
+            ONLY_OS="${{ inputs.only_os }}"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          MATRIX_JSON=$(python3 - "$ONLY_OS" <<'PY'
+          import json, sys
+          only_os = sys.argv[1]
+          all_legs = [
+            {"os": "windows", "arch": "x64",   "backend": "cuda",   "release_backend": "cuda",   "cuda_version": "13.1.0", "cuda_archs": "75;80;86;89;90;120", "runner": "windows-2022"},
+            {"os": "windows", "arch": "x64",   "backend": "cuda",   "release_backend": "cuda12", "cuda_version": "12.9.1", "cuda_archs": "75;80;86;89;90",     "runner": "windows-2022"},
+            {"os": "windows", "arch": "x64",   "backend": "vulkan", "runner": "windows-2022"},
+            {"os": "linux",   "arch": "x64",   "backend": "cuda",   "release_backend": "cuda",   "cuda_version": "13.1.0", "cuda_archs": "75;80;86;89;90;120", "runner": "ubuntu-22.04"},
+            {"os": "linux",   "arch": "x64",   "backend": "cuda",   "release_backend": "cuda12", "cuda_version": "12.9.1", "cuda_archs": "75;80;86;89;90",     "runner": "ubuntu-22.04"},
+            {"os": "linux",   "arch": "x64",   "backend": "vulkan", "runner": "ubuntu-22.04"},
+            {"os": "linux",   "arch": "x64",   "backend": "rocm",   "runner": "ubuntu-22.04", "experimental": True},
+            {"os": "macos",   "arch": "arm64", "backend": "metal",  "runner": "macos-15"},
+          ]
+          legs = all_legs if only_os == "all" else [x for x in all_legs if x["os"] == only_os]
+          print(json.dumps({"include": legs}, separators=(",", ":")))
+          PY
+          )
+          echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
 
       - name: Ensure release exists
         env:
@@ -53,19 +84,7 @@ jobs:
     continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          # Windows
-          - { os: windows, arch: x64,   backend: cuda,   release_backend: cuda,   cuda_version: "13.1.0", cuda_archs: "75;80;86;89;90;120", runner: windows-2022 }
-          - { os: windows, arch: x64,   backend: cuda,   release_backend: cuda12, cuda_version: "12.9.1", cuda_archs: "75;80;86;89;90",     runner: windows-2022 }
-          - { os: windows, arch: x64,   backend: vulkan, runner: windows-2022 }
-          # Linux
-          - { os: linux,   arch: x64,   backend: cuda,   release_backend: cuda,   cuda_version: "13.1.0", cuda_archs: "75;80;86;89;90;120", runner: ubuntu-22.04 }
-          - { os: linux,   arch: x64,   backend: cuda,   release_backend: cuda12, cuda_version: "12.9.1", cuda_archs: "75;80;86;89;90",     runner: ubuntu-22.04 }
-          - { os: linux,   arch: x64,   backend: vulkan, runner: ubuntu-22.04 }
-          - { os: linux,   arch: x64,   backend: rocm,   runner: ubuntu-22.04, experimental: true }
-          # macOS Apple Silicon (Metal)
-          - { os: macos,   arch: arm64, backend: metal,  runner: macos-14 }
+      matrix: ${{ fromJson(needs.prepare-release.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@v4
