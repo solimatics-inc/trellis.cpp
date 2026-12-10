@@ -1,4 +1,4 @@
 [submodule "thirdparty/ggml"]
 	path = thirdparty/ggml
-	url = https://github.com/pwilkin/ggml
+	url = https://github.com/solimatics-inc/ggml-trellis.git
 	branch = trellis

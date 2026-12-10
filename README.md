@@ -1,3 +1,10 @@
+﻿> **Upstream Attribution & Production Mirror Notice**
+> This repository is an independent pinned mirror of [`pwilkin/trellis.cpp`](https://github.com/pwilkin/trellis.cpp) (pinned at commit `7c600c64`), maintained for supply-chain stability and automated cross-platform binary releases.
+> - **Original Engine & Credits:** [`pwilkin/trellis.cpp`](https://github.com/pwilkin/trellis.cpp) (MIT) and [`microsoft/TRELLIS.2-4B`](https://github.com/microsoft/TRELLIS.2) (MIT)
+> - **Local Modifications:**
+>   1. `.gitmodules` pinned to [`solimatics-inc/ggml-trellis`](https://github.com/solimatics-inc/ggml-trellis) (`f8697b3`, mirrored from `pwilkin/ggml@trellis`)
+>   2. Automated cross-platform CI binary releases with `SHA256SUMS.txt`
+> - Original `LICENSE` (MIT) is preserved verbatim.
 # trellis.cpp
 
 A standalone, **GGML-based C++** implementation of Microsoft's
@@ -472,3 +479,4 @@ tools/          python conversion scripts (safetensors → GGUF) + reference-dum
 docs/spec/      reverse-engineered per-component architecture spec
 thirdparty/     vendored ggml (gitignored), plus stb + xatlas
 ```
+
