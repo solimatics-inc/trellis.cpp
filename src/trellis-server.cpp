@@ -322,9 +322,8 @@ std::shared_ptr<Job> make_job(const httplib::Request& req, httplib::Response& re
             bad_request(res, "at most " + std::to_string(trellis::kMaxViews) + " images are supported");
             return nullptr;
         }
-        if ((images.size() > 1 || refine) && p.family == trellis::ModelFamily::Pixal3D) {
-            bad_request(res, "--model pixal3d does not support multi-view conditioning (--view) or --refine-mesh yet;"
-                             " use --model trellis, or pass a single image.");
+        if (refine && p.family == trellis::ModelFamily::Pixal3D) {
+            bad_request(res, "--model pixal3d does not support /refine yet; use model=trellis.");
             return nullptr;
         }
     }

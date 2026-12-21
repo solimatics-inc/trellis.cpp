@@ -72,6 +72,27 @@ bool image_has_alpha(const std::string& path) {
     return has_alpha;
 }
 
+// alpha [W*H] -> preserve full framing (no bbox crop/rescale), center-pad to square if needed,
+// premultiply RGB by alpha on transparent black.
+static std::vector<unsigned char> alpha_to_preserved_cutout(const unsigned char* rgba, int W, int H,
+                                                            const std::vector<float>& alpha, int& sz) {
+    sz = std::max(W, H);
+    const int off_x = (sz - W) / 2;
+    const int off_y = (sz - H) / 2;
+    std::vector<unsigned char> out((size_t)sz * sz * 4, 0);
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const float a = std::clamp(alpha[(size_t)y * W + x], 0.0f, 1.0f);
+            const size_t src = ((size_t)y * W + x) * 4;
+            const size_t dst = ((size_t)(y + off_y) * sz + (x + off_x)) * 4;
+            for (int c = 0; c < 3; ++c)
+                out[dst + c] = (unsigned char)std::lround((float)rgba[src + c] * a);
+            out[dst + 3] = (unsigned char)std::lround(255.0f * a);
+        }
+    }
+    return out;
+}
+
 std::vector<unsigned char> threshold_cutout(const std::string& path, int& sz) {
     int W, H, ch;
     unsigned char* img = stbi_load(path.c_str(), &W, &H, &ch, 4);   // force RGBA
@@ -90,6 +111,23 @@ std::vector<unsigned char> threshold_cutout(const std::string& path, int& sz) {
     return crop;
 }
 
+std::vector<unsigned char> preserve_framing_cutout(const std::string& path, int& sz) {
+    int W, H, ch;
+    unsigned char* img = stbi_load(path.c_str(), &W, &H, &ch, 4);
+    if (!img) { fprintf(stderr, "preprocess: cannot load %s\n", path.c_str()); sz = 0; return {}; }
+
+    std::vector<float> alpha((size_t)W * H);
+    bool has_alpha = false;
+    for (size_t i = 0; i < (size_t)W * H; ++i) if (img[4*i+3] < 250) { has_alpha = true; break; }
+    for (size_t i = 0; i < (size_t)W * H; ++i) {
+        if (has_alpha) alpha[i] = img[4*i+3] / 255.0f;
+        else { int mn = std::min({img[4*i], img[4*i+1], img[4*i+2]}); alpha[i] = mn < 232 ? 1.0f : 0.0f; }
+    }
+    std::vector<unsigned char> out = alpha_to_preserved_cutout(img, W, H, alpha, sz);
+    stbi_image_free(img);
+    return out;
+}
+
 std::vector<float> preprocess_image(const std::string& path, int S) {
     int sz;
     std::vector<unsigned char> crop = threshold_cutout(path, sz);
@@ -97,7 +135,8 @@ std::vector<float> preprocess_image(const std::string& path, int S) {
     return normalize_cutout(crop, sz, S);
 }
 
-std::vector<unsigned char> birefnet_cutout(const std::string& path, const Model& bm, int gpu, int& sz) {
+static std::vector<unsigned char> birefnet_cutout_impl(const std::string& path, const Model& bm,
+                                                       int gpu, int& sz, bool preserve_framing) {
     int W, H, ch;
     unsigned char* img = stbi_load(path.c_str(), &W, &H, &ch, 4);
     if (!img) { fprintf(stderr, "birefnet_cutout: cannot load %s\n", path.c_str()); sz = 0; return {}; }
@@ -121,9 +160,19 @@ std::vector<unsigned char> birefnet_cutout(const std::string& path, const Model&
         sz = 0;
         return {};
     }
-    std::vector<unsigned char> crop = alpha_to_cutout(img, W, H, alpha, sz);
+    std::vector<unsigned char> crop = preserve_framing
+        ? alpha_to_preserved_cutout(img, W, H, alpha, sz)
+        : alpha_to_cutout(img, W, H, alpha, sz);
     stbi_image_free(img);
     return crop;
+}
+
+std::vector<unsigned char> birefnet_cutout(const std::string& path, const Model& bm, int gpu, int& sz) {
+    return birefnet_cutout_impl(path, bm, gpu, sz, /*preserve_framing=*/false);
+}
+
+std::vector<unsigned char> birefnet_preserve_cutout(const std::string& path, const Model& bm, int gpu, int& sz) {
+    return birefnet_cutout_impl(path, bm, gpu, sz, /*preserve_framing=*/true);
 }
 
 } // namespace trellis

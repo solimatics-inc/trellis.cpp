@@ -290,8 +290,10 @@ static void test_cli() {
         for (int i = 0; i < kMaxViews; ++i) { a.push_back("--view"); a.push_back("b.png:" + std::to_string(i * 30)); }
         CHECK(parse(a, p) && !resolve_views(p, vs, err), "13 views rejected");
     }
-    CHECK(parse({ "a.png", "--model", "pixal3d", "--view", "b.png:180" }, p) && !resolve_views(p, vs, err),
-          "pixal3d multi-view rejected");
+    CHECK(parse({ "a.png", "--model", "pixal3d", "--view", "b.png:180" }, p) && resolve_views(p, vs, err) && vs.size() == 2,
+          "pixal3d multi-view accepted: %s", err.c_str());
+    CHECK(parse({ "a.png", "--model", "pixal3d", "--refine-mesh", "m.glb" }, p) && !resolve_views(p, vs, err),
+          "pixal3d refine-mesh rejected");
     CHECK(parse({ "a.png", "--model", "pixal3d" }, p) && resolve_views(p, vs, err), "pixal3d single ok");
     unsigned st = 0;
     CHECK(parse_mv_stages("all", st, err) && st == 7u, "all");

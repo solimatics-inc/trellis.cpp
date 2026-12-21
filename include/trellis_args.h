@@ -50,6 +50,12 @@ struct TrellisParams {
     // MoGe-2 is not ported, so the FOV is a flag; 0 keeps Pixal3D's own default (49.13 deg).
     float fov_deg    = 0.0f;
     float mesh_scale = 1.0f;
+    float distance   = 0.0f;    // --distance F: optional camera distance override (0 = derive)
+    // --views-json PATH: load posed multi-view bundle (transforms.json) for Pixal3D MV.
+    std::string views_json;
+    // --no-crop / --crop: preserve full image framing without bbox cropping (-1 auto: on for
+    // Pixal3D when V > 1, off otherwise).
+    int no_crop = -1;
     // Pushes the camera's virtual image border outward, so the projection grid spans more than
     // the frame. The reference's own `extend_pixel`, which upstream never exposes. Rarely useful
     // here: background removal already reframes around the subject's alpha bbox, and grid cells

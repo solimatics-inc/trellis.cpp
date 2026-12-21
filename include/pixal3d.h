@@ -11,6 +11,7 @@
 // map and concatenate it, which is why their proj_in_channels is 2048 rather than 1024.
 #pragma once
 #include <array>
+#include <string>
 #include <vector>
 
 namespace trellis {
@@ -22,17 +23,54 @@ struct CameraParams {
     float mesh_scale     = 1.0f;
 };
 
+// Per-view camera pose for native Pixal3D multi-view projection (Blender Z-up world,
+// camera looks -Z with +Y up).
+struct ViewCamera {
+    float c2w[16] = {
+        1, 0, 0, 0,
+        0, 0, -1, -2,
+        0, 1, 0, 0,
+        0, 0, 0, 1
+    };                                            // row-major 4x4 camera-to-world
+    float camera_angle_x = 0.8575560450553894f;   // horizontal FOV in radians
+    float distance       = 0.0f;                  // ||c2w[:3, 3]||
+};
+
+struct ViewsJsonBundle {
+    float mesh_scale = 1.0f;
+    std::vector<std::string> image_paths;         // resolved relative to transforms.json dir
+    std::vector<ViewCamera>  cameras;
+};
+
 // The reference derives `distance` in closed form from the FOV by requiring the grid corner at
 // x = -1 to project onto the image border (inference.py: distance_from_fov). Only the FOV is a
 // free parameter — upstream estimates it with MoGe-2, we take it from --fov.
 CameraParams pixal3d_camera(float camera_angle_x, float mesh_scale = 1.0f,
                             int image_resolution = 512, int extend_pixel = 0);
 
+// Build a canonical Blender Z-up c2w pose from azimuth/elevation degrees (0 front at (0,-d,0),
+// 90 viewer right at (+d,0,0), 180 back at (0,+d,0), 270 left at (-d,0,0), el +90 top).
+ViewCamera pixal3d_view_from_azel(float az_deg, float el_deg, float camera_angle_x, float distance);
+
+// Compute per-view world-to-camera matrices matching Pixal3D compute_relative_calc_mat:
+//   calc_mat_i = F * inv(C_0) * C_i,   out_w2c[i] = inv(calc_mat_i)
+// where view 0 snaps identically to canonical front F with distance ||C_0[:3,3]||.
+void pixal3d_relative_w2c(const std::vector<ViewCamera>& views,
+                          std::vector<std::array<float, 16>>& out_w2c);
+
 // Project the centre of one grid cell of an R^3 grid to (x, y) pixel coordinates in an
 // `image_resolution`-sized frame. Cells are indexed as the DiT tokenizes a dense grid: value
 // along each axis is linspace(-1, 1, R)[i].
 void pixal3d_project_cell(int R, int cx, int cy, int cz, const CameraParams& cam,
                           int image_resolution, float& px, float& py);
+
+// Matrix form of pixal3d_project_cell using an explicit row-major 4x4 world-to-camera matrix.
+void pixal3d_project_cell_mat(int R, int cx, int cy, int cz, const float w2c[16],
+                              float camera_angle_x, float mesh_scale,
+                              int image_resolution, float& px, float& py);
+
+// Load a Pixal3D multi-view transforms.json bundle (dependency-free parser).
+bool pixal3d_load_views_json(const std::string& json_path, ViewsJsonBundle& out, std::string& error);
 
 // The negative branch of classifier-free guidance is zeros_like(proj) — up to 400 MB at the
 // texture stage's token budget — so it is not materialized: pass a null proj pointer and the
@@ -71,5 +109,16 @@ ProjCond pixal3d_proj_cond(const std::vector<float>& dino, int S, int grid_res, 
                            const CameraParams& cam,
                            const std::vector<std::array<int, 3>>* coords,
                            const Model* naf, const std::vector<float>* img01, int naf_out);
+
+// Multi-view projection conditioning matching DinoV3ProjMultiViewFeatureExtractor(fusion="average"):
+// accumulates each view's projected LR (+ optional NAF HR) features in-place and averages over V,
+// and averages the 5 global tokens (cls + 4 registers) over V.
+ProjCond pixal3d_proj_cond_mv(const std::vector<const std::vector<float>*>& dinos,
+                              int S, int grid_res, int proj_ch,
+                              const std::vector<ViewCamera>& views, float mesh_scale,
+                              const std::vector<std::array<int, 3>>* coords,
+                              const Model* naf,
+                              const std::vector<const std::vector<float>*>* img01s,
+                              int naf_out);
 
 } // namespace trellis

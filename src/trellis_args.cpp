@@ -27,10 +27,12 @@ bool parse_camera_arg(const std::string& name, const char* value, TrellisParams&
     if (end == value || *end || errno == ERANGE || !std::isfinite(n) || n <= 0 ||
         (name == "fov" && n >= 180)) {
         error = name == "fov" ? "fov must be finite and between 0 and 180 degrees"
-                              : "mesh-scale must be finite and positive";
+                              : (name == "distance" ? "distance must be finite and positive"
+                                                    : "mesh-scale must be finite and positive");
         return false;
     }
     if (name == "fov") p.fov_deg = n;
+    else if (name == "distance") p.distance = n;
     else p.mesh_scale = n;
     return true;
 }
@@ -107,11 +109,29 @@ bool blend_params_of(const TrellisParams& p, BlendParams& out, std::string& erro
 }
 
 bool resolve_views(const TrellisParams& p, std::vector<ViewSpec>& out, std::string& error) {
+    if (!p.views_json.empty()) {
+        if (p.family != ModelFamily::Pixal3D) {
+            error = "--views-json is only supported with --model pixal3d";
+            return false;
+        }
+        if (!p.refine_mesh.empty()) {
+            error = "--model pixal3d does not support --refine-mesh yet";
+            return false;
+        }
+        if (!p.image.empty() || !p.views.empty()) {
+            error = "--views-json cannot be combined with --image or --view";
+            return false;
+        }
+        BlendParams bp;
+        if (!blend_params_of(p, bp, error)) return false;
+        out.clear();
+        return true;
+    }
     std::vector<ViewSpec> v;
     if (!p.image.empty()) v.push_back(ViewSpec{ p.image, 0.0f, 0.0f });
     for (const ViewSpec& s : p.views) v.push_back(s);
     if (v.empty()) {
-        error = p.refine_mesh.empty() ? "no input image (give <image.png>, --image or --view)"
+        error = p.refine_mesh.empty() ? "no input image (give <image.png>, --image, --view or --views-json)"
                                       : "--refine-mesh needs at least one view image (--image or --view)";
         return false;
     }
@@ -121,9 +141,9 @@ bool resolve_views(const TrellisParams& p, std::vector<ViewSpec>& out, std::stri
     }
     BlendParams bp;
     if (!blend_params_of(p, bp, error)) return false;
-    if (p.family == ModelFamily::Pixal3D && (v.size() > 1 || !p.refine_mesh.empty())) {
-        error = "--model pixal3d does not support multi-view conditioning (--view) or --refine-mesh yet;"
-                " use --model trellis, or pass a single image.";
+    if (p.family == ModelFamily::Pixal3D && !p.refine_mesh.empty()) {
+        error = "--model pixal3d does not support --refine-mesh yet;"
+                " use --model trellis, or omit --refine-mesh.";
         return false;
     }
     out = std::move(v);
@@ -184,6 +204,9 @@ void print_usage(const char* argv0, bool server) {
         "                          Upstream estimates this with MoGe-2; that model is not ported,\n"
         "                          so a wrong FOV shows up as geometry drifting off the silhouette.\n"
         "      --mesh-scale F      pixal3d: object scale inside the unit grid   (default 1.0)\n"
+        "      --distance F        pixal3d: override camera distance (default: derive from --fov)\n"
+        "      --views-json PATH   pixal3d: load posed multi-view bundle (transforms.json)\n"
+        "      --no-crop / --crop  preserve full image framing (auto on for pixal3d MV)\n"
         "      --extend-pixel N    pixal3d: push the camera's virtual image border outward by N\n"
         "                          pixels of a 512 frame (default 0). Rarely useful: background\n"
         "                          removal already reframes around the subject, and extending\n"
@@ -326,7 +349,7 @@ bool parse_args(int argc, char** argv, TrellisParams& p) {
                                                   if      (std::strcmp(v, "trellis") == 0) p.family = ModelFamily::Trellis;
                                                   else if (std::strcmp(v, "pixal3d") == 0) p.family = ModelFamily::Pixal3D;
                                                   else { fprintf(stderr, "[trellis] unknown model family: %s (trellis|pixal3d)\n", v); return false; } }
-        else if (a == "--fov" || a == "--mesh-scale" || a == "--extend-pixel") {
+        else if (a == "--fov" || a == "--mesh-scale" || a == "--extend-pixel" || a == "--distance") {
             const char* v = need(a.c_str()); if (!v) return false;
             std::string error;
             if (!parse_camera_arg(a.substr(2), v, p, error)) {
@@ -334,6 +357,9 @@ bool parse_args(int argc, char** argv, TrellisParams& p) {
                 return false;
             }
         }
+        else if (a == "--views-json")           { const char* v = need(a.c_str()); if (!v) return false; p.views_json = v; }
+        else if (a == "--no-crop")              { p.no_crop = 1; }
+        else if (a == "--crop")                 { p.no_crop = 0; }
         else if (a == "--no-naf")               { p.naf = false; }
         else if (a == "--gpu")                  { const char* v = need(a.c_str()); if (!v) return false; p.gpu = atoi(v); }
         else if (a == "--backend")              { const char* v = need(a.c_str()); if (!v) return false; p.backend = v; }

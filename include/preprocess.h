@@ -13,6 +13,11 @@ std::vector<float> preprocess_image(const std::string& path, int S = 512);
 // bbox-crop + premultiply on transparent black -> square RGBA uint8 cutout (size in `sz`).
 std::vector<unsigned char> threshold_cutout(const std::string& path, int& sz);
 
+// Posed multi-view cutout (matching Pixal3D inference_mv.py): keep full framing without bbox
+// crop/rescale. Existing alpha if present, else white-bg threshold; premultiply RGB by alpha and
+// center-pad to square sz = max(W, H) if non-square.
+std::vector<unsigned char> preserve_framing_cutout(const std::string& path, int& sz);
+
 // True when the image carries a real (not all-opaque) alpha channel, i.e. it is
 // pre-matted and needs no background removal.
 bool image_has_alpha(const std::string& path);
@@ -21,6 +26,9 @@ bool image_has_alpha(const std::string& path);
 // bbox-crop and premultiply -> square RGBA uint8 cutout
 // (size returned in `sz`). bm = loaded birefnet model, gpu = device for the deform kernel.
 std::vector<unsigned char> birefnet_cutout(const std::string& path, const Model& bm, int gpu, int& sz);
+
+// Same BiRefNet matte, but preserves full image framing (no bbox crop/rescale) for posed MV.
+std::vector<unsigned char> birefnet_preserve_cutout(const std::string& path, const Model& bm, int gpu, int& sz);
 // Resize a square RGB/RGBA-uint8 cutout to SxS, ImageNet-normalize -> [3,S,S] torch CHW.
 std::vector<float> normalize_cutout(const std::vector<unsigned char>& rgb, int sz, int S);
 
